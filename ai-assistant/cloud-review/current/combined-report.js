@@ -38,6 +38,16 @@
     const previous = comparison.previous_status ? `上轮 ${label[comparison.previous_status] || '不可判定'}` : '上轮无可比实测';
     return `<b>${comparison.eligible ? esc(result[comparison.verdict] || '不可直接比较') : '不可直接比较'}</b><br><small>${esc(latest)} · ${esc(previous)}</small><br><small>${esc(comparison.reason || '证据不足')}</small>`;
   };
+  const stabilityCell = c => {
+    if(!c)return '<small>未记录两次实际执行的比较证据</small>';
+    const labels={pass:'通过',fail:'失败',skip:'待复核',timeout:'超时'};
+    const daily=['daily_comparison','daily_unpaired'].includes(c.kind);
+    const title=c.kind==='judgment_correction'?'判定修正':c.kind==='daily_not_run'?'当日未执行':daily?(c.intraday_reversal?'日内反复':c.changed?'当日累计变化':c.kind==='daily_unpaired'?'缺跨天基线':'跨天结果一致'):c.kind==='actual_rerun'?(c.previous_status===c.latest_status?'结果一致':'结果变化'):'暂不能比较';
+    const states=c.previous_status&&c.latest_status?`${labels[c.previous_status]||c.previous_status} → ${labels[c.latest_status]||c.latest_status}`:'';
+    const times=daily?`${c.previous_date||'无基线'} / ${c.today} · 当天${c.execution_count}次执行`:(c.previous_executed_at&&c.latest_executed_at?`${c.previous_executed_at} / ${c.latest_executed_at}`:'');
+    const history=daily&&c.execution_count>1?`<details class="intraday-history"><summary>查看当天执行记录</summary><ol>${(c.intraday_runs||[]).map(run=>`<li>${esc(new Date(run.executed_at).toLocaleString('zh-CN',{timeZone:'Asia/Tokyo',hour12:false}))} · ${esc(labels[run.status]||run.status)}：${esc(run.reason)}</li>`).join('')}</ol></details>`:'';
+    return `<b>${esc(title)} ${esc(states)}</b><br><small>${esc(c.reason||'原因待核实')}</small><br><small>${esc(times)}</small>${history}`;
+  };
   const originalAIReviewDetails = r => {
     const review=r.original_ai_review;
     if (!review?.business_reason) return '';
@@ -138,14 +148,14 @@
     resource.querySelector('.note').textContent=`原始资源消耗不变；按当前线上业务成功数重算摊销成本：${singleEnvironment?`${reportEnvironment} ${total.pass} 条`:`test ${counts.test.pass} 条、pre ${counts.pre.pass} 条`}。没有成功样本时不计算；“≥”表示资源覆盖不全的观测下限，缺失值不补 0。下方 GPT 文字是执行时历史结论，当前问题以“当前问题汇总”为准。`;
     if(reportEnvironment==='pre'){
       const pre=counts.pre,scope=base.summary.pre_scope||{},notExecuted=rows.filter(r=>r.kind==='not_executed').length;
-      $('current-conclusion').querySelector('p').innerHTML=`${state?`云端复核 r${state.revision}`:'原始执行快照（未连接云端）'}：pre 范围 ${scope.active_total||rows.length} 条，实际发起 ${pre.attempted} 条，认证 Trace ${trace.captured??'—'}/${trace.executed??'—'} 条。当前通过 <b>${pre.pass}</b>、失败 <b>${pre.fail}</b>、待复核 ${pre.pending}、待 QA 复核 ${pre.pendingQa}、延期 ${pre.deferred}、待修复 ${pre.pendingFix}（计入失败）；另有 ${notExecuted} 条未执行。pre 任务成功率 <b>${pct(pre.pass,pre.assessed)}</b>（${pre.pass}/${pre.assessed} 个有效判定）。`;
+      $('current-conclusion').querySelector('p').innerHTML=`${state?`云端复核 r${state.revision}`:'原始执行快照（未连接云端）'}：pre 范围 ${scope.active_total||rows.length} 条，实际发起 ${pre.attempted} 条，认证 Trace ${trace.captured??'—'}/${trace.executed??'—'} 条。当前通过 <b>${pre.pass}</b>、失败 <b>${pre.fail}</b>、待复核 ${pre.pending}、待 QA 复核 ${pre.pendingQa}、延期 ${pre.deferred}、待修复 ${pre.pendingFix}（计入失败）；另有 ${notExecuted} 条未执行。pre 用例通过率 <b>${pct(pre.pass,pre.attempted)}</b>（${pre.pass}/${pre.attempted} 条已执行用例）。`;
       const values=[
         ['pre 用例',scope.active_total||rows.length,'全部预发范围'],
         ['实际发起',pre.attempted,'未执行单列'],
         ['认证 Trace',trace.captured??'—',`${trace.executed??'—'} 条已发起`],
         ['业务通过',pre.pass,'按当前已保存判定'],
         ['业务失败',pre.fail,'含待修复'],
-        ['任务成功率',pct(pre.pass,pre.assessed),`${pre.pass}/${pre.assessed} 个有效判定`],
+        ['用例通过率',pct(pre.pass,pre.attempted),`${pre.pass}/${pre.attempted} 条已执行用例`],
       ];
       kpis.forEach((node,index)=>{
         const [name,value,note]=values[index];
@@ -153,7 +163,12 @@
         node.querySelector('b').textContent=value;
         node.querySelector('small').textContent=note;
       });
-      task.querySelector('.metrics').innerHTML=`<div class="metric" data-success-env="pre"><span>pre</span><b>${pct(pre.pass,pre.assessed)}</b><small>${pre.pass}/${pre.assessed} · 失败 ${pre.fail} · 待复核 ${pre.pending} · 待 QA 复核 ${pre.pendingQa} · 延期 ${pre.deferred} · 待修复 ${pre.pendingFix}（计入失败）</small></div>`;
+      task.querySelector('.metrics').innerHTML=`<div class="metric" data-success-env="pre"><span>pre</span><b>${pct(pre.pass,pre.attempted)}</b><small>${pre.pass}/${pre.attempted} · 失败 ${pre.fail} · 待复核 ${pre.pending} · 待 QA 复核 ${pre.pendingQa} · 延期 ${pre.deferred} · 待修复 ${pre.pendingFix}（计入失败）</small></div>`;
+      task.querySelector('p.muted').textContent='分母为实际执行的用例总数，包含失败和待复核；未执行、延期和本地回放不计入。';
+      const overview=[...document.querySelectorAll('#stability-overview .stability-stat')].find(node=>node.querySelector('.stability-label')?.textContent==='用例通过率');
+      if(overview){overview.querySelector('strong').textContent=pct(pre.pass,pre.attempted);overview.querySelector('small').textContent=`${pre.pass}/${pre.attempted} 条已执行用例`;}
+      const successScope=document.querySelector('.env-card.pre p');
+      if(successScope)successScope.innerHTML=`<b>用例通过率 ${pct(pre.pass,pre.attempted)}</b>（${pre.pass}/${pre.attempted}）· 失败 ${pre.fail} · 待复核 ${pre.pending} · 待 QA 复核 ${pre.pendingQa}`;
       resource.querySelector('.note').textContent=`仅按 pre 当前线上业务成功 ${pre.pass} 条重算摊销成本；缺失资源不补零。`;
     } else if(singleEnvironment){
       const conclusion=$('current-conclusion').querySelector('p');
@@ -213,7 +228,7 @@
   function filtered(){
     const env=$('filter-environment').value,s=$('filter-status').value,m=$('filter-module').value,p=$('filter-priority').value,c=$('category').value;
     const terms=$('search').value.toLowerCase().split(/[;；]/).map(term=>term.trim()).filter(Boolean);
-    return rows.filter(r=>(!selectedCaseIds.size||selectedCaseIds.has(r.case_id))&&(!env||r.source_environment===env)&&(!s||resultStatus(r)===s)&&(!m||(r.module||'未标注')===m)&&(!p||r.priority===p)&&(!c||r.failure_categories.includes(c))&&(!terms.length||terms.some(term=>[r.case_id,...(r.merged_case_ids||[]),r.asker,r.title,r.module,r.scenario,r.reason,...r.failure_categories].join(' ').toLowerCase().includes(term))));
+    return rows.filter(r=>(!selectedCaseIds.size||selectedCaseIds.has(r.case_id))&&(!env||r.source_environment===env)&&(!s||resultStatus(r)===s)&&(!m||(r.module||'未标注')===m)&&(!p||r.priority===p)&&(!c||r.failure_categories.includes(c))&&(!terms.length||terms.some(term=>[r.case_id,...(r.merged_case_ids||[]),r.asker,r.title,r.module,r.scenario,r.reason,...r.failure_categories,r.session_id,...(r.session_ids||[]),...(r.turns||[]).map(turn=>turn.session_id)].join(' ').toLowerCase().includes(term))));
   }
   function renderCases(current,source,snapshot,canWrite){
     rows=current;base=source;state=snapshot;writable=canWrite;
@@ -242,7 +257,7 @@
     const visible=filtered(),pages=Math.max(1,Math.ceil(visible.length/20));page=Math.max(1,Math.min(page,pages));
     const names=new Map((state?.history||[]).map(h=>[h.actor,h.actor_name]));
     const action=r=>document.body.dataset.reviewMode==='edit'?`<button data-edit-case="${esc(r.case_id)}" ${writable?'':'disabled'}>修改结果</button>`:'<a href="./cloud-review/current/">前往复核页</a>';
-    $('body').innerHTML=visible.slice((page-1)*20,page*20).map(r=>`<tr data-case-id="${esc(r.case_id)}"><td><span class="badge ${r.source_environment}">${r.source_environment}</span></td><td><a href="#${anchor(r)}">${esc(r.case_id)}</a></td><td>${esc(r.asker||'未记录')}${r.asker_source==='case_config'?'<br><small>用例配置</small>':''}</td><td>${esc(r.priority)}</td><td>${esc(r.module)}</td><td>${esc(r.scenario)}</td><td>${esc(r.suite)}</td><td>${esc(r.gate_class)}</td><td><span class="status ${r.status}" data-case-status>${status(r)}</span><br><small>${r.override?'云端人工复核':reviewOrigin(r)}</small></td><td>${comparisonCell(r.execution_comparison)}</td><td>${taskRate(r)}</td><td>${r.trace_runs} Run<br>${esc(r.trace_status)}</td><td>${esc(r.model)}<br><small>${esc(r.prompt_version)}</small></td><td>${duration(r.latency_ms)}</td><td><p>${esc(r.title)}</p><p class="case-reason">${esc(r.reason)}</p>${originalAIReviewDetails(r)}<small>${esc(r.failure_categories.join('、'))}</small>${r.override?`<details><summary>原始判定：${label[r.original_status]}</summary>${esc(r.original_reason)}</details>`:''}</td><td>${esc(names.get(r.updated_by)||r.review_reuse?.actor_name||'—')}<br><small>${r.updated_at?esc(new Date(r.updated_at).toLocaleString('zh-CN')):''} · v${r.version}</small></td><td>${action(r)}</td></tr>`).join('');
+    $('body').innerHTML=visible.slice((page-1)*20,page*20).map(r=>`<tr data-case-id="${esc(r.case_id)}"><td><span class="badge ${r.source_environment}">${r.source_environment}</span></td><td><a href="#${anchor(r)}">${esc(r.case_id)}</a></td><td>${esc(r.asker||'未记录')}${r.asker_source==='case_config'?'<br><small>用例配置</small>':''}</td><td>${esc(r.priority)}</td><td>${esc(r.module)}</td><td>${esc(r.scenario)}</td><td>${esc(r.suite)}</td><td>${esc(r.gate_class)}</td><td><span class="status ${r.status}" data-case-status>${status(r)}</span><br><small>${r.override?'云端人工复核':reviewOrigin(r)}</small></td><td>${stabilityCell(r.stability)}</td><td>${taskRate(r)}</td><td>${r.trace_runs} Run<br>${esc(r.trace_status)}</td><td>${esc(r.model)}<br><small>${esc(r.prompt_version)}</small></td><td>${duration(r.latency_ms)}</td><td><p>${esc(r.title)}</p><p class="case-reason">${esc(r.reason)}</p>${originalAIReviewDetails(r)}<small>${esc(r.failure_categories.join('、'))}</small>${r.override?`<details><summary>原始判定：${label[r.original_status]}</summary>${esc(r.original_reason)}</details>`:''}</td><td>${esc(names.get(r.updated_by)||r.review_reuse?.actor_name||'—')}<br><small>${r.updated_at?esc(new Date(r.updated_at).toLocaleString('zh-CN')):''} · v${r.version}</small></td><td>${action(r)}</td></tr>`).join('');
     $('page').textContent=`第 ${page} / ${pages} 页 · ${visible.length} 条`;$('result-count').textContent=`显示 ${visible.length} / ${rows.length} 条`;$('prev').disabled=page<=1;$('next').disabled=page>=pages;
     $('failure-count').textContent=visible.length;
     $('failure-index').querySelector('tbody').innerHTML=visible.map(r=>`<tr data-index-case="${esc(r.case_id)}" data-result-status="${esc(resultStatus(r))}"><td>${r.source_environment}</td><td><a href="#${anchor(r)}">${esc(r.case_id)}</a></td><td>${esc(r.asker||'未记录')}${r.asker_source==='case_config'?'<br><small>用例配置</small>':''}</td><td>${esc(r.priority)}</td><td>${esc(r.module)}</td><td>${esc(r.scenario)}</td><td>${esc(r.ability||r.title)}</td><td>${esc(status(r))}</td><td>${esc(r.failure_categories.join('、')||'—')}</td><td>${duration(r.latency_ms)}</td><td>${taskRate(r)}</td></tr>`).join('');
